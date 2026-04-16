@@ -1,0 +1,18 @@
+# Vibe coding / AI agent artifacts
+.claude/
+.specify/
+specs/
+CLAUDE.md
+
+# Profiler output
+profiler_logs/
+
+# Go
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+vendor/
