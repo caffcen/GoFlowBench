@@ -57,6 +57,10 @@ func main() {
 			if err := runBasic(rec, traceID, filename, string(src)); err != nil {
 				log.Printf("error processing %s: %v", filename, err)
 			}
+		case "optimized":
+			if err := runOptimized(rec, traceID, filename, string(src)); err != nil {
+				log.Printf("error processing %s: %v", filename, err)
+			}
 		default:
 			log.Fatalf("unknown mode: %s", *mode)
 		}
@@ -108,7 +112,7 @@ func runBasic(rec *profiler.Recorder, traceID, filename, sourceCode string) erro
 			"tokens":             {ID: tokensID, Type: "application/json", Bytes: len(tokensJSON)},
 			"complexity_metrics": {ID: complexityID, Type: "application/json", Bytes: len(complexityJSON)},
 		},
-		SideEffects: profiler.SideEffects{NetworkIO: true},
+		SideEffects: profiler.SideEffects{NetworkCall: true},
 	})
 
 	// Step 2: Call lint-service (redundant source upload + AST round-trip)
@@ -150,7 +154,7 @@ func runBasic(rec *profiler.Recorder, traceID, filename, sourceCode string) erro
 			"issues":           {ID: issuesID, Type: "application/json", Bytes: len(issuesJSON)},
 			"auto_fix_patches": {ID: patchesID, Type: "application/json", Bytes: len(patchesJSON)},
 		},
-		SideEffects: profiler.SideEffects{NetworkIO: true},
+		SideEffects: profiler.SideEffects{NetworkCall: true},
 	})
 
 	// Step 3: Call docgen-service (AST round-trip again)
@@ -188,13 +192,63 @@ func runBasic(rec *profiler.Recorder, traceID, filename, sourceCode string) erro
 		OutputsMeta: map[string]profiler.ObjectMeta{
 			"documentation": {ID: docID, Type: "text/markdown", Bytes: len(docResp.Documentation)},
 		},
-		SideEffects: profiler.SideEffects{NetworkIO: true},
+		SideEffects: profiler.SideEffects{NetworkCall: true},
 	})
 
 	fmt.Printf("  parse: %dms, lint: %dms, docgen: %dms\n",
 		parseEnd-parseStart, lintEnd-lintStart, docEnd-docStart)
 	fmt.Printf("  issues: %d, doc length: %d bytes\n",
 		len(lintResp.Issues), len(docResp.Documentation))
+
+	return nil
+}
+
+func runOptimized(rec *profiler.Recorder, traceID, filename, sourceCode string) error {
+	sourceID := profiler.ObjectID([]byte(sourceCode), "txt")
+
+	// Single RPC to the fused pipeline-service
+	analyzeReq := types.AnalyzeRequest{SourceCode: sourceCode, Filename: filename}
+	analyzeReqBody, _ := json.Marshal(analyzeReq)
+
+	analyzeStart := time.Now().UnixMilli()
+	analyzeRespBody, err := httpPost("http://localhost:8084/analyze", analyzeReqBody)
+	analyzeEnd := time.Now().UnixMilli()
+	if err != nil {
+		return fmt.Errorf("pipeline-service: %w", err)
+	}
+
+	var analyzeResp types.AnalyzeResponse
+	if err := json.Unmarshal(analyzeRespBody, &analyzeResp); err != nil {
+		return fmt.Errorf("decode analyze response: %w", err)
+	}
+
+	docID := profiler.ObjectID([]byte(analyzeResp.Documentation), "txt")
+	issuesJSON, _ := json.Marshal(analyzeResp.Issues)
+	issuesID := profiler.ObjectID(issuesJSON, "b64json")
+
+	rec.Record(profiler.ExecOPRecord{
+		Kind:            "EXEC_OP",
+		TraceID:         traceID,
+		NodeID:          traceID + ":analyze",
+		Op:              "analyze",
+		TStartMs:        analyzeStart,
+		TEndMs:          analyzeEnd,
+		LatencyMs:       analyzeEnd - analyzeStart,
+		PayloadInBytes:  len(analyzeReqBody),
+		PayloadOutBytes: len(analyzeRespBody),
+		InputsMeta: map[string]profiler.ObjectMeta{
+			"source_code": {ID: sourceID, Type: "text/x-go", Bytes: len(sourceCode)},
+		},
+		OutputsMeta: map[string]profiler.ObjectMeta{
+			"documentation": {ID: docID, Type: "text/markdown", Bytes: len(analyzeResp.Documentation)},
+			"issues":        {ID: issuesID, Type: "application/json", Bytes: len(issuesJSON)},
+		},
+		SideEffects: profiler.SideEffects{NetworkCall: true},
+	})
+
+	fmt.Printf("  analyze: %dms\n", analyzeEnd-analyzeStart)
+	fmt.Printf("  issues: %d, doc length: %d bytes\n",
+		len(analyzeResp.Issues), len(analyzeResp.Documentation))
 
 	return nil
 }

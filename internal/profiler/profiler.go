@@ -17,8 +17,9 @@ type ObjectMeta struct {
 
 // SideEffects indicates what kind of I/O occurred.
 type SideEffects struct {
-	NetworkIO bool `json:"network_io"`
-	DiskIO    bool `json:"disk_io"`
+	ExternalRead bool `json:"external_read"`
+	FileWrite    bool `json:"file_write"`
+	NetworkCall  bool `json:"network_call"`
 }
 
 // ExecOPRecord is a JSONL profiling record for one tool invocation.
